@@ -42,6 +42,40 @@ import { parseTags } from '../model/InboxEntry';
 import { SpreadEffectHelper } from '../util/SpreadEffectHelper';
 import { TimerSessionDatabase } from '../util/TimerSessionDatabase';
 
+class TimerTaskDataSource implements IDataSource {
+  private data: TaskEntry[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.data.length;
+  }
+
+  getData(index: number): TaskEntry {
+    return this.data[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const idx: number = this.listeners.indexOf(listener);
+    if (idx >= 0) {
+      this.listeners.splice(idx, 1);
+    }
+  }
+
+  /** 替换全量数据并通知 List 整体重载 */
+  replaceAll(entries: TaskEntry[]): void {
+    this.data = entries;
+    for (const listener of this.listeners) {
+      listener.onDataReloaded();
+    }
+  }
+}
+
 @Entry
 @Component
 struct TimerPage {
@@ -51,7 +85,8 @@ struct TimerPage {
   /** 全量活跃任务（PENDING + IN_PROGRESS），供计时逻辑使用 */
   @State private taskList: TaskEntry[] = [];
   /** 过滤后的展示列表（受 searchKeyword 和 activeTag 驱动） */
-  @State private displayedTaskList: TaskEntry[] = [];
+  private displayedTaskList: TimerTaskDataSource = new TimerTaskDataSource();
+  @State private displayedTaskCount: number = 0;
   /** 所有标签的聚合列表，用于标签筛选 chips */
   @State private tagList: string[] = [];
   /** 当前搜索关键词 */
@@ -80,7 +115,7 @@ struct TimerPage {
   @State private btnSpreadOpacity: number = 0;
   @State private btnSpreadCenterX: number = 0;
   // ── 任务行扩散特效状态 ─────────────────────────────────────────────────────
-  @State private pressedRowIndex: number = -1;
+  @State private pressedTaskId: number = -1;
   @State private rowSpreadScale: number = 0;
   @State private rowSpreadOpacity: number = 0;
   @State private rowSpreadCenterX: number = 0;
@@ -373,7 +408,7 @@ struct TimerPage {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
-      } else if (this.displayedTaskList.length === 0) {
+      } else if (this.displayedTaskCount === 0) {
         // 有活跃任务但搜索/过滤无匹配结果
         Column() {
           Text(I18nHelper.t(I18nKeys.TIMER_NO_MATCHES, this.lang))
@@ -386,9 +421,9 @@ struct TimerPage {
         .alignItems(HorizontalAlign.Center)
       } else {
         List() {
-          ForEach(
+          LazyForEach(
             this.displayedTaskList,
-            (task: TaskEntry, index: number) => {
+            (task: TaskEntry) => {
               ListItem() {
                 Column({ space: 0 }) {
                   // ── 条目 Stack（进度条内嵌，clip 限定扩散动画，左侧优先级竖条） ──
@@ -398,9 +433,9 @@ struct TimerPage {
                       .width('100%')
                       .height(this.fontTokens.inboxItemMinHeight)
                       .fill(this.themeTokens.colorTextPrimary)
-                      .opacity(this.pressedRowIndex === index ? this.rowSpreadOpacity : 0)
+                      .opacity(this.pressedTaskId === task.id ? this.rowSpreadOpacity : 0)
                       .scale({
-                        x: this.pressedRowIndex === index ? this.rowSpreadScale : 1,
+                        x: this.pressedTaskId === task.id ? this.rowSpreadScale : 1,
                         y: 1.0,
                         centerX: this.rowSpreadCenterX,
                       })
@@ -606,7 +641,7 @@ struct TimerPage {
                 .width('100%')
                 .onTouch((event: TouchEvent) => {
                   if (event.type === TouchType.Down) {
-                    this.triggerRowSpread(index, event.touches[0].x);
+                    this.triggerRowSpread(task.id, event.touches[0].x);
                   } else if (event.type === TouchType.Up) {
                     this.toggleCheck(task.id);
                   }
@@ -941,7 +976,7 @@ struct TimerPage {
    */
   private applyFilter(kwLower: string, tag: string): void {
     if (kwLower === '' && tag === '') {
-      this.displayedTaskList = this.taskList.slice();
+      this.setDisplayedTasks(this.taskList);
       return;
     }
     const result: TaskEntry[] = [];
@@ -972,7 +1007,12 @@ struct TimerPage {
         result.push(t);
       }
     }
-    this.displayedTaskList = result;
+    this.setDisplayedTasks(result);
+  }
+
+  private setDisplayedTasks(tasks: TaskEntry[]): void {
+    this.displayedTaskCount = tasks.length;
+    this.displayedTaskList.replaceAll(tasks);
   }
 
   /** 根据当前 searchKeyword 和 activeTag 重新计算 displayedTaskList */
@@ -1058,10 +1098,10 @@ struct TimerPage {
     );
   }
 
-  private triggerRowSpread(rowIndex: number, touchX: number): void {
+  private triggerRowSpread(taskId: number, touchX: number): void {
     SpreadEffectHelper.trigger(
       (idx) => {
-        this.pressedRowIndex = idx;
+        this.pressedTaskId = idx;
       },
       (scale, opacity) => {
         this.rowSpreadScale = scale;
@@ -1070,7 +1110,7 @@ struct TimerPage {
       (x) => {
         this.rowSpreadCenterX = x;
       },
-      rowIndex,
+      taskId,
       touchX,
     );
   }
